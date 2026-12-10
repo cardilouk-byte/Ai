@@ -133,7 +133,7 @@ function parseCommand(db, text) {
   if (has("repete", "repèt", "repete", "repete ce que", "sa mwen di")) return { action: "repeat" };
 
   if ((has("ajoute", "ajouter", "inscris", "kreye") && has("eleve", "elèv")) || has("nouvo elèv", "nouvel eleve", "nouvo eleve")) {
-    return { action: "addEleve", nom: findEleve(db, text)?.nom || null, classe: findClasse(db, text), naissance: extractNaissance(text) };
+    return { action: "addEleve", nom: null, classe: findClasse(db, text), naissance: extractNaissance(text) };
   }
   if (has("carnet", "bulletin", "rapport scolaire")) {
     const classe = findClasse(db, text);
@@ -246,6 +246,8 @@ export default function App() {
     /* --- Reprise d'un remplissage en cours (contexte) --- */
     if (pending) {
       const p = pending;
+      const t0 = normalize(text);
+      if (t0.includes("annul") || t0.includes("anule")) { setPending(null); reply("D'accord, opération annulée. / Ok, mwen anile li."); return; }
       if (p.action === "addEleve") {
         const cmd = parseCommand(db, text);
         if (cmd.action === "cancel") {
@@ -259,16 +261,50 @@ export default function App() {
         }
         if (!next.classe) next.classe = cmd.classe || findClasse(db, text);
         if (!next.naissance) next.naissance = extractNaissance(text);
+        if (next.nom && db.eleves.some((e) => normalize(e.nom) === normalize(next.nom))) {
+          setPending(null); reply(`Un élève nommé « ${next.nom} » existe déjà dans les données locales. Je n'ai rien créé pour éviter un doublon. Utilisez sa fiche ou précisez un nom différent. / Yon elèv ki gen non sa a egziste deja.`);
+          return;
+        }
         if (next.nom && next.classe && next.naissance) {
           const newEl = { id: uid(), nom: next.nom, classeId: next.classe.id, naissance: next.naissance, genre: "?" };
           mutate((d) => { d.eleves.push(newEl); }, "Ajout élève (vocal)", `${next.nom} → ${next.classe.nom}, né(e) le ${next.naissance}`);
           setPending(null);
-          reply(`C'est enregistré : ${next.nom} a bien été ajouté(e) à la ${next.classe.nom}, né(e) le ${dateFR(next.naissance)}. Inscription réellement enregistrée dans la base. / Se fini, ${next.nom} entègre nan ${next.classe.nom}.`);
+          reply(`C'est enregistré : ${next.nom} a bien été ajouté(e) à la ${next.classe.nom}, né(e) le ${dateFR(next.naissance)} (données locales de cette démo, pas une base de données partagée). / Se fini, ${next.nom} antre nan ${next.classe.nom}.`);
           return;
         }
         if (!next.nom) { setPending(next); reply("Quel est son nom complet ? / Ki non konpli li ?"); return; }
         if (!next.classe) { setPending(next); reply("Dans quelle classe l'inscrire ? / Nan ki klas nou vle mete l ?"); return; }
         setPending(next); reply("Quelle est sa date de naissance ? (par exemple : 12 avril 2011) / Kilè li fèt ?");
+        return;
+      }
+      if (p.action === "addAbsence") {
+        const el = findEleve(db, text);
+        setPending(null);
+        if (!el) { reply("Je n'ai pas trouvé cet élève. Répétez son nom complet, ou dites « annule ». / Mwen pa jwenn elèv sa a."); setPending(p); return; }
+        mutate((d) => { d.absences.unshift({ id: uid(), eleveId: el.id, date: new Date().toISOString().slice(0, 10), type: p.type, motif: "" }); }, "Absence/retard (vocal)", `${p.type} — ${el.nom}`);
+        reply(`${p.type === "retard" ? "Retard" : "Absence"} enregistré(e) pour ${el.nom} aujourd'hui (données locales). / Rejistre pou ${el.nom}.`);
+        return;
+      }
+      if (p.action === "confirmPaiement") {
+        if (t0.includes("oui") || t0.includes("wi") || t0.includes("confirm")) {
+          const el = p.cible; setPending(null);
+          mutate((d) => {
+            const f = d.finances.find((x) => x.eleveId === el.id && x.statut === "impayé");
+            if (f) { f.statut = "payé"; f.methode = p.methode; }
+            else d.finances.push({ id: uid(), eleveId: el.id, libelle: "Paiement reçu", montant: p.montant, statut: "payé", methode: p.methode });
+          }, "Paiement (vocal)", `${el.nom} — ${p.montant} USD via ${p.methode}`);
+          reply(`Paiement de ${p.montant} USD enregistré pour ${el.nom} via ${p.methode} (données locales ; aucune transaction MonCash/NatCash réelle n'a été déclenchée).`);
+        } else {
+          setPending(null); reply("D'accord, rien n'a été enregistré. / Ok, anyen pa rejistre.");
+        }
+        return;
+      }
+      if (p.action === "carnet") {
+        const el = findEleve(db, text);
+        setPending(null);
+        if (!el) { reply("Je n'ai pas trouvé cet élève. Répétez son nom complet, ou dites « annule »."); setPending(p); return; }
+        setCarnetView([el]); setPage("carnets");
+        reply(`Voici le carnet de ${el.nom}, calculé à partir des notes enregistrées localement.`);
         return;
       }
       setPending(null);
@@ -294,7 +330,7 @@ export default function App() {
       case "addEleve": {
         if (cmd.nom && cmd.classe && cmd.naissance) {
           mutate((d) => { d.eleves.push({ id: uid(), nom: cmd.nom, classeId: cmd.classe.id, naissance: cmd.naissance, genre: "?" }); }, "Ajout élève (vocal)", `${cmd.nom} → ${cmd.classe.nom}`);
-          reply(`${cmd.nom} a bien été ajouté(e) à la ${cmd.classe.nom}. Opération réellement enregistrée.`);
+          reply(`${cmd.nom} a bien été ajouté(e) à la ${cmd.classe.nom} (données locales).`);
         } else {
           setPending({ action: "addEleve", nom: cmd.nom, classe: cmd.classe, naissance: cmd.naissance });
           const manq = !cmd.nom ? "Quel est son nom complet ?" : !cmd.classe ? "Dans quelle classe l'inscrire ?" : "Quelle est sa date de naissance ?";
@@ -343,20 +379,16 @@ export default function App() {
         else if (cmd.all) cibles = db.eleves;
         if (!cibles.length) { reply("Pour qui dois-je préparer le carnet ? / Pou ki elèv ?"); setPending({ action: "carnet" }); return; }
         const noms = cibles.map((e) => e.nom).join(", ");
-        mutate((d) => { audit(d, "Carnets générés (vocal)", cibles.map((e) => e.nom).join(", ")); }, "Carnets générés (vocal)", noms);
+        mutate((d) => {}, "Carnets générés (vocal)", noms);
         setCarnetView(cibles);
         setPage("carnets");
-        reply(`${cibles.length} carnet(s) scolaire(s) réellement généré(s) à partir des notes enregistrées pour : ${noms}. Je vous affiche la page de consultation et d'impression.`);
+        reply(`${cibles.length} carnet(s) scolaire(s) affiché(s), calculé(s) à partir des notes enregistrées localement pour : ${noms}. Page de consultation et d'impression ouverte.`);
         break;
       }
       case "addPaiement": {
-        if (!cmd.cible) { reply("Pour quel élève est ce paiement ? / Pou ki elèv ?"); setPending({ action: "addPaiement", montant: cmd.montant, methode: cmd.methode }); return; }
-        mutate((d) => {
-          const f = d.finances.find((x) => x.eleveId === cmd.cible.id && x.statut === "impayé");
-          if (f) { f.statut = "payé"; f.methode = cmd.methode; }
-          else d.finances.push({ id: uid(), eleveId: cmd.cible.id, libelle: "Paiement reçu", montant: cmd.montant, statut: "payé", methode: cmd.methode });
-        }, "Paiement (vocal)", `${cmd.cible.nom} — ${cmd.montant} USD via ${cmd.methode}`);
-        reply(`Paiement de ${cmd.montant} USD enregistré pour ${cmd.cible.nom} via ${cmd.methode}. L'opération est réellement inscrite dans les finances.`);
+        if (!cmd.cible) { reply("Pour quel élève est ce paiement ? / Pou ki elèv ?"); setPending({ action: "addPaiement", montant: cmd.montant || 50, methode: cmd.methode || "espèces" }); return; }
+        setPending({ action: "confirmPaiement", cible: cmd.cible, montant: cmd.montant || 50, methode: cmd.methode || "espèces" });
+        reply(`Vous demandez d'enregistrer un paiement de ${cmd.montant || 50} USD pour ${cmd.cible.nom} via ${cmd.methode || "espèces"}. Marquer une créance comme payée est une opération financière sensible : confirmez-vous ? Répondez oui ou non. / Eske w konfime peyman an ? Di wi oswa non.`);
         break;
       }
       case "finances": {
@@ -391,7 +423,7 @@ export default function App() {
         if (online) { reply("Le système est déjà en ligne, toutes les données sont synchronisées. / Sistèm nan deja an liy."); break; }
         const n = db.syncQueue.length;
         setDb((d) => ({ ...d, syncQueue: [] }));
-        reply(n ? `Connexion rétablie : ${n} opération(s) locale(s) synchronisée(s) vers le serveur central, sans doublon, historique conservé.` : "Connexion rétablie : aucune opération en attente.");
+        reply(n ? `Simulation : ${n} opération(s) locale(s) marquée(s) comme synchronisées. Aucun serveur n'est connecté dans cette démo, la file a simplement été vidée. La vraie synchronisation (envoi, conflits, doublons) se fera dans le backend Django.` : "Connexion rétablie : aucune opération en attente.");
         break;
       }
       default:
@@ -439,7 +471,7 @@ export default function App() {
     if (!online && db.syncQueue.length) {
       const n = db.syncQueue.length;
       setDb((d) => ({ ...d, syncQueue: [] }));
-      push("system", `Reconnexion : ${n} opération(s) synchronisée(s) vers le serveur central.`, {});
+      push("system", `Reconnexion : ${n} opération(s) locale(s) marquée(s) pour synchronisation (démo : aucun serveur connecté).`, {});
     }
     setOnline(!online);
   };
@@ -485,6 +517,9 @@ export default function App() {
         </div>
       </header>
       <Nav />
+        <div className="mx-auto max-w-4xl mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          <strong>DEMO LOKAL — pa yon pwodwi fini :</strong> pa gen backend, pa gen baz done pataje (se localStorage navigatè sa a sèlman), pa gen otantifikasyon ni wòl reyèl, pa gen mòd rezo lokal. Senkronizasyon an se yon simulasyon (anyen pa voye bay okenn sèvè). Peman yo pa kontakte MonCash/NatCash. Rekonèsans kreyòl la sèvi ak motè fransè navigatè a, kidonk transkripsyon kreyòl ka bwose.
+        </div>
 
       <main className="mx-auto max-w-4xl p-4">
         {page === "voice" && (
@@ -505,14 +540,14 @@ export default function App() {
                 </div>
                 {speaking && <button onClick={() => window.speechSynthesis.cancel()} className="text-xs font-semibold text-rose-600 underline">Arrêter la voix</button>}
                 <div className="flex gap-2 text-xs">
-                  {[["auto", "Langue auto"], ["fr", "Français"], ["kr", "Kreyòl"]].map(([v, l]) => (
+                  {[["auto", "Langue auto"], ["fr", "Français"], ["kr", "Kreyòl (via moteur FR)"]].map(([v, l]) => (
                     <button key={v} onClick={() => setLang(v)} className={"rounded-full px-3 py-1 " + (lang === v ? "bg-indigo-100 text-indigo-700 font-semibold" : "bg-slate-100 text-slate-500")}>{l}</button>
                   ))}
                 </div>
               </div>
               <ConversationView messages={messages} onSend={sendText} />
               <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">
-                Mode 100% local : toutes les données sont enregistrées sur l'appareil (localStorage) et consultables hors ligne. Le texte fonctionne entièrement sans Internet. La reconnaissance vocale du navigateur passe par un service en ligne ; pour une voix 100% locale sans Internet, la version Django intègre des moteurs hors ligne (Vosk / whisper.cpp pour l'écoute, Piper pour la voix) qui fonctionnent sur votre réseau local.
+                Mode local de cette démo : les données sont enregistrées sur l'appareil (localStorage) et consultables hors ligne ; le texte fonctionne sans Internet. La reconnaissance vocale du navigateur passe par un service en ligne et n'utilise qu'un moteur français, donc le créole est mal transcrit. Pour une vraie voix 100% locale (français + créole), le backend Django reste à développer avec des moteurs hors ligne (Vosk ou whisper.cpp, Piper) sur le réseau de l'école : cela n'existe pas encore.
               </p>
             </Card>
             <Card title="Exemples de commandes (executées réellement)">
@@ -599,7 +634,7 @@ export default function App() {
         {page === "admin" && (
           <div className="grid gap-3">
             <Card title="Espace Super Administrateur (compte distinct des licences)">
-              <p className="text-sm text-slate-600">Ce compte seul peut créer des établissements, gérer les licences à 20 USD, suspendre/réactiver, et consulter les paiements. Aucun autre compte ne peut s'attribuer ces privilèges.</p>
+              <p className="text-sm text-slate-600">Cette page est une maquette de l'interface. Dans cette démo il n'y a ni compte ni mot de passe : tout visiteur y a accès. La protection réelle (authentification, rôles, permissions serveur, blocage des licences expirées) se fera dans le backend Django ; ici rien n'est verrouillé.</p>
             </Card>
             {db.abonnements.map((a) => {
               const exp = new Date(a.expiration) < new Date(Date.now() + 30 * 864e5);
@@ -616,11 +651,11 @@ export default function App() {
                       </Badge>
                       {a.statut === "actif"
                         ? <button onClick={() => mutate((d) => { const x = d.abonnements.find((y) => y.id === a.id); x.statut = "suspendu"; }, "Suspension licence", a.etablissement)} className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700">Suspendre</button>
-                        : <button onClick={() => mutate((d) => { const x = d.abonnements.find((y) => y.id === a.id); x.statut = "actif"; x.expiration = new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10); x.paiements.push({ date: new Date().toISOString().slice(0, 10), montant: 20, methode: "MonCash", ref: "MC-" + Math.floor(Math.random() * 9000 + 1000) }); }, "Renouvellement licence", a.etablissement)} className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700">Renouveler (20 USD)</button>}
+                        : <button onClick={() => mutate((d) => { const x = d.abonnements.find((y) => y.id === a.id); x.statut = "renouvellement en attente de paiement"; }, "Demande de renouvellement", a.etablissement)} className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700">Demander renouvellement (20 USD)</button>}
                     </div>
                   </div>
-                  <div className="mt-2 text-xs text-slate-500">Paiements : {a.paiements.map((p) => `${p.montant} USD via ${p.methode} (${p.ref})`).join(" · ")}</div>
-                  <p className="mt-1 text-xs text-slate-400">Une suspension ne supprime jamais les données : export et archives conservés, réactivation possible.</p>
+                  <div className="mt-2 text-xs text-slate-500">Paiements enregistrés : {a.paiements.map((p) => `${p.montant} USD via ${p.methode} (${p.ref})`).join(" · ")}</div>
+                  <p className="mt-1 text-xs text-slate-400">Démo : aucun paiement réel n'est déclenché ici ; le renouvellement reste en attente jusqu'à confirmation d'une transaction MonCash/NatCash réelle par le serveur. Une suspension ne supprime jamais les données.</p>
                 </Card>
               );
             })}
@@ -640,7 +675,7 @@ export default function App() {
         )}
       </main>
       <footer className="px-4 pb-6 pt-2 text-center text-xs text-slate-400">
-        Prototype fonctionnel : données réellement mutées, STT/TTS via Web Speech API, file de synchronisation hors ligne, audit complet. Version base de données : v{db.version}
+        Démo locale : données mutées uniquement sur cet appareil, STT/TTS navigateur, file de synchronisation simulée, audit local. Version des données : v{db.version}
       </footer>
     </div>
   );
@@ -706,6 +741,7 @@ function Carnet({ db, el }) {
         <div className="rounded-lg bg-indigo-50 px-3 py-2"><span className="text-xs text-slate-500">Appréciation </span><strong>{m == null ? "—" : appreciation(m)}</strong></div>
         <div className="rounded-lg bg-rose-50 px-3 py-2"><span className="text-xs text-slate-500">Absences </span><strong>{abs}</strong> · <span className="text-xs text-slate-500">Retards </span><strong>{ret}</strong></div>
       </div>
+      <p className="mt-2 text-xs text-slate-400">Démo : moyenne simple sur 10, sans coefficients ni périodes pondérées, avec une échelle d'appréciation par défaut. Les règles réelles de l'établissement (coefficients, barème sur 100, appréciations configurables) et la génération de vrais PDF se feront dans le backend Django.</p>
     </div>
   );
 }
